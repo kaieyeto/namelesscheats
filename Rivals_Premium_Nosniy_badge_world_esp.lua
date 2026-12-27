@@ -61007,15 +61007,37 @@ do
             end
         end
 
-        index2._CreateWorldEntry = function(arg, tool)
-            if arg._worldObjects[tool] or not tool:IsA("Tool") then
+        index2._CreateWorldEntry = function(arg, object)
+            if arg._worldObjects[object] then
                 return
             end
-            local handle = tool:FindFirstChild("Handle")
-            if not handle or not handle:IsA("BasePart") then
-                handle = tool:FindFirstChildWhichIsA("BasePart", true)
+
+            local itemLibrary = tbl17.aS().ItemLibrary
+            local itemDefinitions = itemLibrary and itemLibrary.Items or {}
+            local itemName = object.Name
+            local itemDefinition = itemDefinitions[itemName]
+            local handle
+
+            if object:IsA("Tool") then
+                handle = object:FindFirstChild("Handle")
+                if not handle or not handle:IsA("BasePart") then
+                    handle = object:FindFirstChildWhichIsA("BasePart", true)
+                end
+            elseif object:IsA("Model") then
+                handle = object.PrimaryPart or object:FindFirstChildWhichIsA("BasePart", true)
+            elseif object:IsA("BasePart") then
+                handle = object
+            else
+                return
             end
-            if not handle then
+
+            if not handle or not handle:IsA("BasePart") then
+                return
+            end
+
+            -- Rivals world pickups are often Models/parts rather than Tool instances.
+            -- Match their displayed object name against the game's own item catalogue.
+            if not object:IsA("Tool") and itemDefinitions[itemName] == nil then
                 return
             end
 
@@ -61036,7 +61058,12 @@ do
             image.Position = UDim2.fromScale(0.5, 0)
             image.Size = UDim2.fromOffset(44, 44)
             image.ScaleType = Enum.ScaleType.Fit
-            image.Image = tool.TextureId or ""
+            local imageId = object:IsA("Tool") and object.TextureId or nil
+            if not imageId and type(itemDefinition) == "table" then
+                imageId = itemDefinition.ImageHighResolution or itemDefinition.Image or itemDefinition.Icon
+                    or itemDefinition.TextureId or itemDefinition.ImageId or itemDefinition.IconImage
+            end
+            image.Image = imageId and tostring(imageId) or ""
             image.Parent = gui
 
             local name = Instance.new("TextLabel")
@@ -61048,7 +61075,7 @@ do
             name.Font = Enum.Font.GothamSemibold
             name.TextSize = 12
             name.TextStrokeTransparency = 0.35
-            name.Text = tool.Name
+            name.Text = itemName
             name.Parent = gui
 
             local distance = Instance.new("TextLabel")
@@ -61062,12 +61089,12 @@ do
             distance.TextStrokeTransparency = 0.4
             distance.Parent = gui
 
-            arg._worldObjects[tool] = { Gui = gui, Image = image, Name = name, Distance = distance, Handle = handle }
+            arg._worldObjects[object] = { Gui = gui, Image = image, Name = name, Distance = distance, Handle = handle, ItemName = itemName }
         end
 
         index2._UpdateWorld = function(arg, deltaTime)
             local settings = v115.Data.Esp.World
-            if not settings or not settings.Enabled or not arg._mainEnabled then
+            if not settings or not settings.Enabled then
                 for _, entry in arg._worldObjects do
                     entry.Gui.Enabled = false
                 end
@@ -61079,7 +61106,8 @@ do
                 arg._worldScanClock = 0
                 local localCharacter = Players.LocalPlayer.Character
                 for _, object in workspace:GetDescendants() do
-                    if object:IsA("Tool") and object.Parent ~= localCharacter then
+                    if (object:IsA("Tool") or object:IsA("Model") or object:IsA("BasePart"))
+                        and (not localCharacter or not object:IsDescendantOf(localCharacter)) then
                         arg:_CreateWorldEntry(object)
                     end
                 end
@@ -61092,11 +61120,11 @@ do
             local origin = camera.CFrame.Position
             local maxDistance = tonumber(settings.MaxDistance) or 500
             local imageSize = math.clamp(tonumber(settings.ImageSize) or 44, 24, 80)
-            for tool, entry in arg._worldObjects do
+            for object, entry in arg._worldObjects do
                 local handle = entry.Handle
-                if not tool.Parent or not handle or not handle.Parent then
+                if not object.Parent or not handle or not handle.Parent then
                     entry.Gui:Destroy()
-                    arg._worldObjects[tool] = nil
+                    arg._worldObjects[object] = nil
                 else
                     local distance = (handle.Position - origin).Magnitude
                     local inRange = distance <= maxDistance
@@ -61105,9 +61133,11 @@ do
                         entry.Gui.Size = UDim2.fromOffset(math.max(100, imageSize + 56), imageSize + 30)
                         entry.Image.Size = UDim2.fromOffset(imageSize, imageSize)
                         entry.Image.Visible = settings.Image == true
-                        entry.Image.Image = tool.TextureId or ""
+                        if object:IsA("Tool") and object.TextureId ~= "" then
+                            entry.Image.Image = object.TextureId
+                        end
                         entry.Name.Visible = settings.Name ~= false
-                        entry.Name.Text = tool.Name
+                        entry.Name.Text = entry.ItemName or object.Name
                         entry.Name.TextColor3 = settings.NameColor or Color3.new(1, 1, 1)
                         entry.Distance.Visible = settings.Distance ~= false
                         entry.Distance.Text = string.format("[%d studs]", math.floor(distance + 0.5))
