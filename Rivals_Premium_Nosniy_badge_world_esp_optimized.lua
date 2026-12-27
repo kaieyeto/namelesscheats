@@ -60740,6 +60740,12 @@ do
             controller:Connect(v115:GetPropertyChangedSignal({ "Esp", "World" }), function()
                 tbl18:_UpdateWorldVisibility()
             end)
+            controller:Connect(v115:GetPropertyChangedSignal({ "Esp", "Enemy" }), function()
+                tbl18:_UpdateWorldVisibility()
+            end)
+            controller:Connect(v115:GetPropertyChangedSignal({ "Esp", "Team" }), function()
+                tbl18:_UpdateWorldVisibility()
+            end)
 
             local localPlayer = Players.LocalPlayer
             local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui") or localPlayer:WaitForChild("PlayerGui")
@@ -60753,13 +60759,27 @@ do
             controller:Add(worldGui)
 
             controller:Connect(workspace.DescendantAdded, function(object)
-                local settings = v115.Data.Esp.World
-                if not settings or not settings.Enabled then
+                local worldSettings = v115.Data.Esp.World
+                local espData = v115.Data.Esp
+                local localPlayer = Players.LocalPlayer
+                local character = localPlayer.Character
+                local isCharacterTool = object:IsA("Tool") and object.Parent ~= nil
+                    and object:FindFirstAncestorOfClass("Model") ~= nil
+                    and Players:GetPlayerFromCharacter(object:FindFirstAncestorOfClass("Model")) ~= nil
+
+                -- Held tools are drawn by the same item billboard when Held Weapon ESP is enabled.
+                if isCharacterTool then
+                    if espData.Enemy.HeldWeapon.Enabled or espData.Team.HeldWeapon.Enabled then
+                        tbl18:_CreateWorldEntry(object)
+                    end
+                    return
+                end
+
+                if not worldSettings or not worldSettings.Enabled or not tbl18:_IsInMatch() then
                     return
                 end
 
                 if object:IsA("Tool") then
-                    local character = Players.LocalPlayer.Character
                     if not character or not object:IsDescendantOf(character) then
                         tbl18:_CreateWorldEntry(object)
                     end
@@ -60767,10 +60787,17 @@ do
                 end
 
                 if object:IsA("Model") or object:IsA("BasePart") then
+                    local lowerName = string.lower(object.Name)
+                    local looksLikeThrowable = string.find(lowerName, "grenade", 1, true)
+                        or string.find(lowerName, "satchel", 1, true)
+                        or string.find(lowerName, "throwable", 1, true)
+                    if looksLikeThrowable and tbl18:_IsLocalOwnedThrowable(object) then
+                        tbl18:_CreateWorldEntry(object, true)
+                        return
+                    end
                     local itemLibrary = tbl17.aS().ItemLibrary
                     local itemDefinitions = itemLibrary and itemLibrary.Items
                     if itemDefinitions and itemDefinitions[object.Name] then
-                        local character = Players.LocalPlayer.Character
                         if not character or not object:IsDescendantOf(character) then
                             tbl18:_CreateWorldEntry(object)
                         end
@@ -60778,6 +60805,17 @@ do
                 end
             end)
 
+            -- Pick up tools that were already equipped before the ESP controller started.
+            for _, player in Players:GetPlayers() do
+                local playerCharacter = player.Character
+                if playerCharacter then
+                    for _, child in playerCharacter:GetChildren() do
+                        if child:IsA("Tool") and (v115.Data.Esp.Enemy.HeldWeapon.Enabled or v115.Data.Esp.Team.HeldWeapon.Enabled) then
+                            tbl18:_CreateWorldEntry(child)
+                        end
+                    end
+                end
+            end
             controller:Connect(workspace.DescendantRemoving, function(object)
                 local entry = tbl18._worldObjects[object]
                 if entry then
@@ -61025,15 +61063,52 @@ do
             esp:SetPanesVisible(v86[34])
         end
 
+        index2._IsInMatch = function(arg)
+            local localPlayer = Players.LocalPlayer
+            for fighter, entry in arg._entryByEntity do
+                if fighter.Player == localPlayer then
+                    return fighter.EnvironmentId ~= nil and entry.AliveState ~= nil
+                end
+            end
+            return false
+        end
+
         index2._UpdateWorldVisibility = function(arg)
             local settings = v115.Data.Esp.World
-            local enabled = settings and settings.Enabled == true
+            local worldEnabled = settings and settings.Enabled == true and arg:_IsInMatch()
+            local heldEnabled = v115.Data.Esp.Enemy.HeldWeapon.Enabled == true
+                or v115.Data.Esp.Team.HeldWeapon.Enabled == true
             for _, entry in arg._worldObjects do
-                entry.Gui.Enabled = enabled
+                entry.Gui.Enabled = (entry.IsHeld and heldEnabled or not entry.IsHeld and worldEnabled) == true
             end
         end
 
-        index2._CreateWorldEntry = function(arg, object)
+        index2._IsLocalOwnedThrowable = function(arg, object)
+            local localPlayer = Players.LocalPlayer
+            local current = object
+            for _ = 1, 5 do
+                if not current then break end
+                for _, key in { "OwnerUserId", "UserId", "CreatorUserId", "PlayerUserId" } do
+                    local value = current:GetAttribute(key)
+                    if value ~= nil and tonumber(value) == localPlayer.UserId then
+                        return true
+                    end
+                end
+                for _, key in { "Owner", "Creator", "Thrower", "Player" } do
+                    local value = current:FindFirstChild(key)
+                    if value and value:IsA("ObjectValue") and value.Value == localPlayer then
+                        return true
+                    end
+                    if value and value:IsA("StringValue") and value.Value == localPlayer.Name then
+                        return true
+                    end
+                end
+                current = current.Parent
+            end
+            return false
+        end
+
+        index2._CreateWorldEntry = function(arg, object, force)
             if arg._worldObjects[object] then
                 return
             end
@@ -61063,7 +61138,7 @@ do
 
             -- Rivals world pickups are often Models/parts rather than Tool instances.
             -- Match their displayed object name against the game's own item catalogue.
-            if not object:IsA("Tool") and itemDefinitions[itemName] == nil then
+            if not force and not object:IsA("Tool") and itemDefinitions[itemName] == nil then
                 return
             end
 
@@ -61115,12 +61190,22 @@ do
             distance.TextStrokeTransparency = 0.4
             distance.Parent = gui
 
-            arg._worldObjects[object] = { Gui = gui, Image = image, Name = name, Distance = distance, Handle = handle, ItemName = itemName }
+            local parentModel = object:FindFirstAncestorOfClass("Model")
+            local isHeld = object:IsA("Tool") and parentModel ~= nil
+                and Players:GetPlayerFromCharacter(parentModel) ~= nil
+            arg._worldObjects[object] = {
+                Gui = gui, Image = image, Name = name, Distance = distance,
+                Handle = handle, ItemName = itemName, IsHeld = isHeld,
+            }
         end
 
         index2._UpdateWorld = function(arg, deltaTime)
-            local settings = v115.Data.Esp.World
-            if not settings or not settings.Enabled then
+            local settings = v115.Data.Esp.World or {}
+            local inMatch = arg:_IsInMatch()
+            local worldEnabled = settings and settings.Enabled == true and inMatch
+            local heldEnabled = v115.Data.Esp.Enemy.HeldWeapon.Enabled == true
+                or v115.Data.Esp.Team.HeldWeapon.Enabled == true
+            if not worldEnabled and not heldEnabled then
                 for _, entry in arg._worldObjects do
                     entry.Gui.Enabled = false
                 end
@@ -61149,8 +61234,12 @@ do
                     entry.Gui:Destroy()
                     arg._worldObjects[object] = nil
                 else
+                    local parentModel = object:FindFirstAncestorOfClass("Model")
+                    entry.IsHeld = object:IsA("Tool") and parentModel ~= nil
+                        and Players:GetPlayerFromCharacter(parentModel) ~= nil
                     local distance = (handle.Position - origin).Magnitude
-                    local inRange = distance <= maxDistance
+                    local categoryEnabled = entry.IsHeld and heldEnabled or not entry.IsHeld and worldEnabled
+                    local inRange = categoryEnabled == true and distance <= maxDistance
                     entry.Gui.Enabled = inRange
 
                     if inRange then
